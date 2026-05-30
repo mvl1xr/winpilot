@@ -1,9 +1,9 @@
 
-BOT_TOKEN = "ВАШ_ТОКЕН_СЮДА"
+BOT_TOKEN = "токен"
 
-ADMIN_ID = 123456789
+ADMIN_ID = 228671488
 
-PASSWORD = "ВАШ_ПАРОЛЬ_СЮДА"
+PASSWORD = "пассвард"
 
 SESSION_TIMEOUT = 30 * 60
 
