@@ -1,0 +1,12 @@
+# WinPilot — зависимости
+# Установка: pip install -r requirements.txt
+
+python-telegram-bot==21.6
+psutil==5.9.8
+Pillow==10.3.0
+mss==9.0.1
+pygetwindow==0.0.9
+keyboard==0.13.5
+pywinauto==0.6.8
+wmi==1.5.1
+requests==2.31.0
