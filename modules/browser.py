@@ -1,24 +1,17 @@
-"""
-Управление браузерами через:
-1. pywinauto — для переключения вкладок (Ctrl+N)
-2. subprocess / os.startfile — для открытия URL
-3. psutil — список процессов браузеров
-"""
-import os
 import subprocess
-import webbrowser
+import time
 import psutil
 import pygetwindow as gw
 from telegram import Update
 from telegram.ext import ContextTypes
 
 BROWSER_NAMES = {
-    "chrome":   {"exe": "chrome.exe",   "label": "Chrome"},
-    "msedge":   {"exe": "msedge.exe",   "label": "Edge"},
-    "firefox":  {"exe": "firefox.exe",  "label": "Firefox"},
-    "opera":    {"exe": "opera.exe",    "label": "Opera"},
-    "brave":    {"exe": "brave.exe",    "label": "Brave"},
-    "vivaldi":  {"exe": "vivaldi.exe",  "label": "Vivaldi"},
+    "chrome.exe": {"label": "Chrome"},
+    "msedge.exe": {"label": "Edge"},
+    "firefox.exe": {"label": "Firefox"},
+    "opera.exe": {"label": "Opera"},
+    "brave.exe": {"label": "Brave"},
+    "vivaldi.exe": {"label": "Vivaldi"},
 }
 
 
@@ -37,15 +30,15 @@ def _running_browsers() -> list[str]:
 
 
 def _get_browser_windows() -> list[str]:
-    """Список окон всех браузеров через pygetwindow."""
     windows = []
-    browser_keywords = ["chrome", "edge", "firefox", "opera", "brave", "vivaldi",
-                        "mozilla", "internet explorer"]
+    browser_keywords = [
+        "chrome", "edge", "firefox", "opera", "brave", "vivaldi",
+        "mozilla", "internet explorer",
+    ]
     try:
-        all_windows = gw.getAllTitles()
-        for title in all_windows:
-            tl = title.lower()
-            if any(kw in tl for kw in browser_keywords) and title.strip():
+        for title in gw.getAllTitles():
+            lower_title = title.lower()
+            if title.strip() and any(keyword in lower_title for keyword in browser_keywords):
                 windows.append(title)
     except Exception:
         pass
@@ -53,18 +46,20 @@ def _get_browser_windows() -> list[str]:
 
 
 def _get_tabs_from_windows() -> list[str]:
-    """Приближённый список вкладок — заголовки окон браузеров."""
-    windows = _get_browser_windows()
     tabs = []
-    strip_suffixes = [
-        " - Google Chrome", " - Microsoft​ Edge", " - Microsoft Edge",
-        " - Mozilla Firefox", " - Opera", " - Brave", " - Vivaldi"
+    suffixes = [
+        " - Google Chrome",
+        " - Microsoft Edge",
+        " - Mozilla Firefox",
+        " - Opera",
+        " - Brave",
+        " - Vivaldi",
     ]
-    for w in windows:
-        title = w
-        for suf in strip_suffixes:
-            if title.endswith(suf):
-                title = title[:-len(suf)]
+    for window in _get_browser_windows():
+        title = window
+        for suffix in suffixes:
+            if title.endswith(suffix):
+                title = title[:-len(suffix)]
                 break
         if title.strip():
             tabs.append(title.strip())
@@ -72,103 +67,111 @@ def _get_tabs_from_windows() -> list[str]:
 
 
 async def cmd_browsers(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    if not update.message:
+        return
+
     browsers = _running_browsers()
     if not browsers:
         await update.message.reply_text("🌐 Нет запущенных браузеров.")
         return
-    lines = ["🌐 *Запущенные браузеры:*\n"]
-    for b in browsers:
-        lines.append(f"• {b}")
-    await update.message.reply_text("\n".join(lines), parse_mode="Markdown")
+
+    lines = ["🌐 Запущенные браузеры:\n"]
+    for browser in browsers:
+        lines.append(f"• {browser}")
+    await update.message.reply_text("\n".join(lines))
 
 
 async def cmd_tabs(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    if not update.message:
+        return
+
     tabs = _get_tabs_from_windows()
     if not tabs:
         await update.message.reply_text(
             "🔍 Вкладки не найдены.\n\n"
-            "_Примечание: показываются заголовки окон браузеров. "
-            "Для полного списка всех вкладок требуется расширение браузера._",
-            parse_mode="Markdown"
+            "Показываются заголовки окон браузеров. Полный список всех вкладок требует расширения браузера."
         )
         return
 
-    lines = ["📑 *Вкладки браузеров:*\n"]
-    for i, tab in enumerate(tabs, 1):
+    lines = ["📑 Вкладки браузеров:\n"]
+    for index, tab in enumerate(tabs, 1):
         title = tab[:60] + "…" if len(tab) > 60 else tab
-        lines.append(f"{i}. {title}")
+        lines.append(f"{index}. {title}")
 
-    await update.message.reply_text(
-        "\n".join(lines) + "\n\n_Используйте /tab <N> для переключения_",
-        parse_mode="Markdown"
-    )
+    await update.message.reply_text("\n".join(lines) + "\n\nИспользуйте /tab <N> для переключения.")
 
 
 async def cmd_tab(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    if not update.message:
+        return
+
     if not ctx.args or not ctx.args[0].isdigit():
         await update.message.reply_text("Использование: /tab <номер>\nПример: /tab 2")
         return
 
-    n = int(ctx.args[0])
+    number = int(ctx.args[0])
     tabs = _get_tabs_from_windows()
 
-    if n < 1 or n > len(tabs):
-        await update.message.reply_text(f"❌ Вкладки #{n} нет. Всего вкладок: {len(tabs)}")
+    if number < 1 or number > len(tabs):
+        await update.message.reply_text(f"❌ Вкладки #{number} нет. Всего вкладок: {len(tabs)}")
         return
 
-    target_title = tabs[n - 1]
+    target_title = tabs[number - 1]
     try:
         windows = gw.getWindowsWithTitle(target_title)
         if not windows:
-            all_w = gw.getAllWindows()
-            windows = [w for w in all_w if target_title[:20] in w.title]
+            windows = [window for window in gw.getAllWindows() if target_title[:20] in window.title]
 
         if windows:
-            win = windows[0]
-            win.activate()
-            await update.message.reply_text(f"✅ Переключено на: _{target_title[:50]}_", parse_mode="Markdown")
+            windows[0].activate()
+            await update.message.reply_text(f"✅ Переключено на: {target_title[:50]}")
         else:
-            await update.message.reply_text(f"❌ Не удалось активировать вкладку.")
-    except Exception as e:
-        await update.message.reply_text(f"❌ Ошибка: {e}")
+            await update.message.reply_text("❌ Не удалось активировать вкладку.")
+    except Exception as exc:
+        await update.message.reply_text(f"❌ Ошибка: {exc}")
 
 
 async def cmd_closetab(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    if not update.message:
+        return
+
     if not ctx.args or not ctx.args[0].isdigit():
         await update.message.reply_text("Использование: /closetab <номер>")
         return
 
-    n = int(ctx.args[0])
+    number = int(ctx.args[0])
     tabs = _get_tabs_from_windows()
 
-    if n < 1 or n > len(tabs):
-        await update.message.reply_text(f"❌ Вкладки #{n} нет.")
+    if number < 1 or number > len(tabs):
+        await update.message.reply_text(f"❌ Вкладки #{number} нет.")
         return
 
-    target_title = tabs[n - 1]
+    target_title = tabs[number - 1]
     try:
-        import pygetwindow as gw
-        import keyboard  # pip install keyboard
+        import keyboard
+
         windows = gw.getWindowsWithTitle(target_title)
-        if windows:
-            win = windows[0]
-            win.activate()
-            import time; time.sleep(0.3)
-            keyboard.send("ctrl+w")
-            await update.message.reply_text(f"✅ Вкладка закрыта: _{target_title[:50]}_", parse_mode="Markdown")
-        else:
-            await update.message.reply_text(f"❌ Окно не найдено.")
-    except Exception as e:
-        await update.message.reply_text(f"❌ Ошибка: {e}")
+        if not windows:
+            await update.message.reply_text("❌ Окно не найдено.")
+            return
+
+        windows[0].activate()
+        time.sleep(0.3)
+        keyboard.send("ctrl+w")
+        await update.message.reply_text(f"✅ Вкладка закрыта: {target_title[:50]}")
+    except Exception as exc:
+        await update.message.reply_text(f"❌ Ошибка: {exc}")
 
 
 async def cmd_browserwindows(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    if not update.message:
+        return
+
     windows = _get_browser_windows()
     if not windows:
         await update.message.reply_text("🌐 Окна браузеров не найдены.")
         return
 
-    groups: dict[str, list[str]] = {}
     browser_map = {
         "chrome": "Chrome",
         "edge": "Edge",
@@ -177,25 +180,30 @@ async def cmd_browserwindows(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         "brave": "Brave",
         "vivaldi": "Vivaldi",
     }
-    for w in windows:
-        wl = w.lower()
+    groups: dict[str, list[str]] = {}
+
+    for window in windows:
+        lower_window = window.lower()
         label = "Другой"
         for key, name in browser_map.items():
-            if key in wl:
+            if key in lower_window:
                 label = name
                 break
-        groups.setdefault(label, []).append(w)
+        groups.setdefault(label, []).append(window)
 
-    lines = ["🗃 *Окна браузеров:*\n"]
-    for browser, wins in groups.items():
-        for i, w in enumerate(wins, 1):
-            title = w[:55] + "…" if len(w) > 55 else w
-            lines.append(f"• {browser} #{i}: _{title}_")
+    lines = ["🗃 Окна браузеров:\n"]
+    for browser, browser_windows in groups.items():
+        for index, window in enumerate(browser_windows, 1):
+            title = window[:55] + "…" if len(window) > 55 else window
+            lines.append(f"• {browser} #{index}: {title}")
 
-    await update.message.reply_text("\n".join(lines), parse_mode="Markdown")
+    await update.message.reply_text("\n".join(lines))
 
 
 async def cmd_open(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    if not update.message:
+        return
+
     if not ctx.args:
         await update.message.reply_text("Использование: /open <url>\nПример: /open https://google.com")
         return
@@ -206,10 +214,9 @@ async def cmd_open(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 
     try:
         subprocess.Popen(
-            f'start "" "{url}"',
-            shell=True,
-            creationflags=subprocess.CREATE_NO_WINDOW
+            ["cmd", "/c", "start", "", url],
+            creationflags=subprocess.CREATE_NO_WINDOW,
         )
-        await update.message.reply_text(f"🌐 Открываю: `{url}`", parse_mode="Markdown")
-    except Exception as e:
-        await update.message.reply_text(f"❌ Ошибка: {e}")
+        await update.message.reply_text(f"🌐 Открываю: {url}")
+    except Exception as exc:
+        await update.message.reply_text(f"❌ Ошибка: {exc}")

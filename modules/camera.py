@@ -1,9 +1,13 @@
 import io
 import os
+import tempfile
 import time
+import uuid
 import cv2
-from telegram import Update, InputFile
+from telegram import InputFile, Update
 from telegram.ext import ContextTypes
+
+from modules.config import CAMERA_VIDEO_MAX_SECONDS, CAMERA_VIDEO_SECONDS, TELEGRAM_MAX_FILE_MB
 
 
 def _open_camera() -> cv2.VideoCapture | None:
@@ -15,6 +19,9 @@ def _open_camera() -> cv2.VideoCapture | None:
 
 
 async def cmd_cam(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    if not update.message:
+        return
+
     await update.message.reply_text("📷 Снимаю с камеры...")
 
     cap = _open_camera()
@@ -22,32 +29,45 @@ async def cmd_cam(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("❌ Камера не найдена.")
         return
 
-    for _ in range(5):
-        cap.read()
+    try:
+        for _ in range(5):
+            cap.read()
 
-    ret, frame = cap.read()
-    cap.release()
+        ok, frame = cap.read()
+    finally:
+        cap.release()
 
-    if not ret:
+    if not ok:
         await update.message.reply_text("❌ Не удалось получить кадр.")
         return
 
-    _, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 90])
-    bio = io.BytesIO(buf.tobytes())
-    bio.seek(0)
+    encoded_ok, buffer = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 90])
+    if not encoded_ok:
+        await update.message.reply_text("❌ Не удалось сохранить кадр.")
+        return
 
-    ts = time.strftime("%H:%M:%S")
+    bio = io.BytesIO(buffer.tobytes())
+    bio.seek(0)
+    timestamp = time.strftime("%H:%M:%S")
     await update.message.reply_photo(
         photo=InputFile(bio, filename="cam.jpg"),
-        caption=f"📷 Камера [{ts}]"
+        caption=f"📷 Камера [{timestamp}]",
     )
 
 
 async def cmd_camvideo(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    seconds = 5
-    if ctx.args and ctx.args[0].isdigit():
-        seconds = min(int(ctx.args[0]), 30)
+    if not update.message:
+        return
 
+    seconds = CAMERA_VIDEO_SECONDS
+    if ctx.args:
+        try:
+            seconds = int(ctx.args[0])
+        except ValueError:
+            await update.message.reply_text("Использование: /camvideo [секунды]")
+            return
+
+    seconds = max(1, min(seconds, CAMERA_VIDEO_MAX_SECONDS))
     await update.message.reply_text(f"🎥 Записываю {seconds} сек...")
 
     cap = _open_camera()
@@ -55,35 +75,49 @@ async def cmd_camvideo(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("❌ Камера не найдена.")
         return
 
-    fps = 20
-    width  = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-    height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    path = os.path.join(tempfile.gettempdir(), f"winpilot_cam_{uuid.uuid4().hex}.mp4")
+    out = None
 
-    out_path = "cam_temp.avi"
-    out = cv2.VideoWriter(
-        out_path,
-        cv2.VideoWriter_fourcc(*"XVID"),
-        fps, (width, height)
-    )
+    try:
+        fps = 20
+        width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)) or 640
+        height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)) or 480
+        width -= width % 2
+        height -= height % 2
+        out = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*"mp4v"), fps, (width, height))
 
-    start = time.time()
-    while time.time() - start < seconds:
-        ret, frame = cap.read()
-        if ret:
-            out.write(frame)
+        if not out.isOpened():
+            await update.message.reply_text("❌ Не удалось начать запись камеры.")
+            return
 
-    cap.release()
-    out.release()
+        started = time.time()
+        while time.time() - started < seconds:
+            ok, frame = cap.read()
+            if ok:
+                out.write(frame[:height, :width])
+    finally:
+        cap.release()
+        if out is not None:
+            out.release()
 
-    if not os.path.exists(out_path) or os.path.getsize(out_path) == 0:
+    if not os.path.exists(path) or os.path.getsize(path) == 0:
         await update.message.reply_text("❌ Не удалось записать видео.")
         return
 
-    with open(out_path, "rb") as f:
-        await update.message.reply_video(
-            video=f,
-            caption=f"🎥 Запись {seconds} сек",
-            supports_streaming=True
-        )
+    try:
+        if os.path.getsize(path) > TELEGRAM_MAX_FILE_MB * 1024 * 1024:
+            await update.message.reply_text(f"⚠️ Видео больше {TELEGRAM_MAX_FILE_MB} МБ. Файл сохранен локально: {path}")
+            return
 
-    os.remove(out_path)
+        with open(path, "rb") as file:
+            await update.message.reply_video(
+                video=InputFile(file, filename="camera_recording.mp4"),
+                caption=f"🎥 Запись {seconds} сек",
+                supports_streaming=True,
+            )
+    finally:
+        if os.path.exists(path):
+            try:
+                os.remove(path)
+            except Exception:
+                pass

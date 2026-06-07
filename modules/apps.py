@@ -3,7 +3,7 @@ import subprocess
 import psutil
 from telegram import Update
 from telegram.ext import ContextTypes
-from config import KNOWN_APPS
+from modules.config import KNOWN_APPS
 
 _IGNORE_PROCS = {
     "system idle process", "system", "registry", "smss.exe", "csrss.exe",
@@ -19,46 +19,53 @@ _IGNORE_PROCS = {
 
 
 def _visible_processes() -> list[dict]:
-    """Возвращает список пользовательских процессов с окнами."""
     result = []
     seen_names = set()
-    for proc in psutil.process_iter(["pid", "name", "memory_info", "cpu_percent", "status"]):
+    for proc in psutil.process_iter(["pid", "name", "memory_info"]):
         try:
             name = proc.info["name"] or ""
-            lname = name.lower()
-            if lname in _IGNORE_PROCS:
+            lower_name = name.lower()
+            if lower_name in _IGNORE_PROCS:
                 continue
-            if lname.startswith("svchost") or lname.startswith("msedge"):
+            if lower_name.startswith("svchost") or lower_name.startswith("msedge"):
                 continue
-            mem = proc.info["memory_info"]
-            if mem and mem.rss < 5 * 1024 * 1024:  # < 5 МБ — пропускаем
+
+            memory = proc.info["memory_info"]
+            if memory and memory.rss < 5 * 1024 * 1024:
                 continue
             if name not in seen_names:
                 seen_names.add(name)
                 result.append({
                     "pid": proc.info["pid"],
                     "name": name,
-                    "mem_mb": mem.rss / 1024 / 1024 if mem else 0,
+                    "mem_mb": memory.rss / 1024 / 1024 if memory else 0,
                 })
         except (psutil.NoSuchProcess, psutil.AccessDenied):
             pass
-    return sorted(result, key=lambda x: x["mem_mb"], reverse=True)[:30]
+
+    return sorted(result, key=lambda item: item["mem_mb"], reverse=True)[:30]
 
 
 async def cmd_apps(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    if not update.message:
+        return
+
     procs = _visible_processes()
     if not procs:
         await update.message.reply_text("Нет запущенных приложений.")
         return
 
     lines = ["🗂 *Запущенные приложения*\n"]
-    for p in procs:
-        lines.append(f"• `{p['name']}` — {p['mem_mb']:.0f} МБ (PID {p['pid']})")
+    for proc in procs:
+        lines.append(f"• `{proc['name']}` — {proc['mem_mb']:.0f} МБ (PID {proc['pid']})")
 
     await update.message.reply_text("\n".join(lines), parse_mode="Markdown")
 
 
 async def cmd_run(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    if not update.message:
+        return
+
     if not ctx.args:
         await update.message.reply_text("Использование: /run <имя>\nПример: /run chrome")
         return
@@ -68,29 +75,36 @@ async def cmd_run(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 
     if path:
         username = os.environ.get("USERNAME", "User")
-        path = path.replace("{USERNAME}", username)
-
-        if not os.path.exists(path) and not path.endswith(".exe"):
-            await update.message.reply_text(f"❌ Файл не найден: `{path}`", parse_mode="Markdown")
+        command = os.path.expandvars(path.replace("{USERNAME}", username))
+        if ("\\" in command or "/" in command) and not os.path.exists(command):
+            await update.message.reply_text(f"❌ Файл не найден: `{command}`", parse_mode="Markdown")
             return
+
         try:
-            subprocess.Popen([path], creationflags=subprocess.DETACHED_PROCESS)
+            subprocess.Popen([command], creationflags=subprocess.DETACHED_PROCESS)
             await update.message.reply_text(f"✅ Запущено: `{name}`", parse_mode="Markdown")
-        except Exception as e:
-            await update.message.reply_text(f"❌ Ошибка запуска: {e}")
-    else:
-        try:
-            subprocess.Popen([name], creationflags=subprocess.DETACHED_PROCESS, shell=True)
-            await update.message.reply_text(f"✅ Запущено: `{name}`\n_(системная команда)_", parse_mode="Markdown")
-        except Exception as e:
-            await update.message.reply_text(
-                f"❌ Приложение не найдено: `{name}`\n\n"
-                f"Добавьте путь в `config.py` → `KNOWN_APPS`",
-                parse_mode="Markdown"
-            )
+        except Exception as exc:
+            await update.message.reply_text(f"❌ Ошибка запуска: {exc}")
+        return
+
+    try:
+        subprocess.Popen(name, creationflags=subprocess.DETACHED_PROCESS, shell=True)
+        await update.message.reply_text(
+            f"✅ Запущено: `{name}`\n_системная команда_",
+            parse_mode="Markdown",
+        )
+    except Exception:
+        await update.message.reply_text(
+            f"❌ Приложение не найдено: `{name}`\n\n"
+            "Добавьте путь через APP_* в .env",
+            parse_mode="Markdown",
+        )
 
 
 async def cmd_close(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    if not update.message:
+        return
+
     if not ctx.args:
         await update.message.reply_text("Использование: /close <имя>")
         return
@@ -99,39 +113,39 @@ async def cmd_close(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     killed = []
     for proc in psutil.process_iter(["pid", "name"]):
         try:
-            pname = (proc.info["name"] or "").lower()
-            if name in pname:
+            proc_name = (proc.info["name"] or "").lower()
+            if name in proc_name:
                 proc.terminate()
                 killed.append(proc.info["name"])
         except (psutil.NoSuchProcess, psutil.AccessDenied):
             pass
 
     if killed:
-        await update.message.reply_text(
-            f"✅ Завершено:\n" + "\n".join(f"• {k}" for k in set(killed))
-        )
+        await update.message.reply_text("✅ Завершено:\n" + "\n".join(f"• {item}" for item in sorted(set(killed))))
     else:
         await update.message.reply_text(f"❌ Процесс `{name}` не найден.", parse_mode="Markdown")
 
 
 async def cmd_process(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    if not update.message:
+        return
+
     if not ctx.args:
         await update.message.reply_text("Использование: /process <имя>")
         return
 
     name = ctx.args[0].lower()
     found = []
-    for proc in psutil.process_iter(["pid", "name", "status", "memory_info",
-                                       "cpu_percent", "create_time", "exe", "username"]):
+    for proc in psutil.process_iter(["pid", "name", "status", "memory_info", "exe", "username"]):
         try:
-            pname = (proc.info["name"] or "").lower()
-            if name in pname:
-                mem = proc.info["memory_info"]
+            proc_name = (proc.info["name"] or "").lower()
+            if name in proc_name:
+                memory = proc.info["memory_info"]
                 found.append({
                     "pid": proc.info["pid"],
                     "name": proc.info["name"],
                     "status": proc.info["status"],
-                    "mem": mem.rss / 1024 / 1024 if mem else 0,
+                    "mem": memory.rss / 1024 / 1024 if memory else 0,
                     "exe": proc.info["exe"] or "н/д",
                     "user": proc.info["username"] or "н/д",
                 })
@@ -143,12 +157,13 @@ async def cmd_process(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         return
 
     lines = [f"🔍 *Процессы: {name}*\n"]
-    for p in found[:5]:
+    for proc in found[:5]:
         lines.append(
-            f"*{p['name']}* (PID {p['pid']})\n"
-            f"  Статус: {p['status']}\n"
-            f"  RAM: {p['mem']:.1f} МБ\n"
-            f"  Пользователь: {p['user']}\n"
-            f"  Путь: `{p['exe'][:60]}`\n"
+            f"*{proc['name']}* (PID {proc['pid']})\n"
+            f"  Статус: {proc['status']}\n"
+            f"  RAM: {proc['mem']:.1f} МБ\n"
+            f"  Пользователь: {proc['user']}\n"
+            f"  Путь: `{proc['exe'][:60]}`\n"
         )
+
     await update.message.reply_text("\n".join(lines), parse_mode="Markdown")
